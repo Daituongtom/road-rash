@@ -7,6 +7,8 @@ export interface MenuCallbacks {
   onSelectTrack: (trackId: TrackId) => void;
   onBuyBike: (bikeId: string) => void;
   onEquipBike: (bikeId: string) => void;
+  onBuyTopSpeedUpgrade: () => void;
+  onBuyAccelUpgrade: () => void;
   onBuyArmorUpgrade: () => void;
   onBuyNitroUpgrade: () => void;
   onSelectWeapon: (weapon: WeaponType) => void;
@@ -17,11 +19,11 @@ export interface MenuCallbacks {
   onResetProgress: () => void;
 }
 
-const WEAPON_ORDER: WeaponType[] = ['none', 'club', 'chain', 'crowbar'];
+const WEAPON_ORDER: WeaponType[] = ['none', 'bat', 'chain', 'crowbar'];
 
 const WEAPON_DESCRIPTIONS: Record<WeaponType, string> = {
   none: 'Fast close-range jabs and kicks.',
-  club: 'Solid knockback and reach boost.',
+  bat: 'Heavy wooden swing with strong knockback.',
   chain: 'Wide whipping arc for rival swarms.',
   crowbar: 'Maximum damage against tough bikes.',
 };
@@ -127,32 +129,32 @@ export class MenuManager {
         </div>
 
         <div class="rr-title-wrap">
-          <div class="rr-badge">16-BIT HIGHWAY BRAWLER</div>
+          <div class="rr-badge">90S SYNTH-ROCK HIGHWAY BRAWLER</div>
           <h1 class="rr-logo">ROAD <span>RASH</span></h1>
-          <div class="rr-subline">Next Run: <strong>${track.name}</strong> (${track.difficulty}) &bull; Bank: <strong class="rr-cash">$${progress.cash.toLocaleString()}</strong></div>
+          <div class="rr-subline">Next Run: <strong>${track.name}</strong> (${track.difficulty}) &bull; 12 Racers &bull; Bank: <strong class="rr-cash">$${progress.cash.toLocaleString()}</strong></div>
 
           <div class="rr-main-actions">
             <button class="rr-btn rr-btn-primary rr-btn-lg" data-action="start-race">START RACE</button>
             <button class="rr-btn rr-btn-secondary" data-action="goto-tracks">TRACK SELECT</button>
-            <button class="rr-btn rr-btn-secondary" data-action="goto-shop">BIKE SHOP</button>
+            <button class="rr-btn rr-btn-secondary" data-action="goto-shop">GARAGE</button>
           </div>
 
           <div class="rr-controls-card">
             <div class="rr-controls-title">CONTROLS</div>
             <div class="rr-controls-grid">
-              <div class="rr-ctrl-item"><kbd>W</kbd>/<kbd>&uarr;</kbd> Throttle</div>
+              <div class="rr-ctrl-item"><kbd>W</kbd>/<kbd>&uarr;</kbd> Accelerate</div>
               <div class="rr-ctrl-item"><kbd>S</kbd>/<kbd>&darr;</kbd> Brake</div>
-              <div class="rr-ctrl-item"><kbd>A</kbd>/<kbd>D</kbd> Steer</div>
-              <div class="rr-ctrl-item"><kbd>Shift</kbd> Nitro</div>
-              <div class="rr-ctrl-item"><kbd>J</kbd>/<kbd>Z</kbd>/<kbd>Space</kbd> Punch</div>
-              <div class="rr-ctrl-item"><kbd>K</kbd>/<kbd>X</kbd> Kick</div>
-              <div class="rr-ctrl-item"><kbd>L</kbd>/<kbd>C</kbd> Weapon</div>
+              <div class="rr-ctrl-item"><kbd>A</kbd>/<kbd>D</kbd> Steer &amp; Lean</div>
+              <div class="rr-ctrl-item"><kbd>Space</kbd> Nitro Boost</div>
+              <div class="rr-ctrl-item"><kbd>J</kbd>/<kbd>Z</kbd> Attack Left</div>
+              <div class="rr-ctrl-item"><kbd>K</kbd>/<kbd>X</kbd> Attack Right</div>
+              <div class="rr-ctrl-item"><kbd>L</kbd>/<kbd>C</kbd> Kick</div>
               <div class="rr-ctrl-item"><kbd>Esc</kbd>/<kbd>P</kbd> Pause</div>
             </div>
             <div class="rr-controls-sub">
-              <span><kbd>&larr;</kbd><kbd>&rarr;</kbd><kbd>&uarr;</kbd><kbd>&darr;</kbd> Arrow steering supported</span>
-              <span><kbd>M</kbd> Mute SFX</span>
-              <span><kbd>B</kbd> Toggle BGM</span>
+              <span><kbd>&larr;</kbd>/<kbd>&rarr;</kbd> Arrow steer</span>
+              <span><kbd>M</kbd> SFX Mute</span>
+              <span><kbd>B</kbd> BGM Toggle</span>
             </div>
           </div>
         </div>
@@ -244,8 +246,13 @@ export class MenuManager {
   }
 
   private renderShop(progress: PlayerProgress): void {
+    const topSpeedMax = progress.topSpeedLevel >= UPGRADE_COSTS.maxTopSpeedLevel;
+    const accelMax = progress.accelLevel >= UPGRADE_COSTS.maxAccelLevel;
     const armorMax = progress.armorLevel >= UPGRADE_COSTS.maxArmorLevel;
     const nitroMax = progress.nitroLevel >= UPGRADE_COSTS.maxNitroLevel;
+
+    const topSpeedCost = topSpeedMax ? 0 : UPGRADE_COSTS.topSpeed[progress.topSpeedLevel] ?? UPGRADE_COSTS.topSpeed[UPGRADE_COSTS.topSpeed.length - 1];
+    const accelCost = accelMax ? 0 : UPGRADE_COSTS.accel[progress.accelLevel] ?? UPGRADE_COSTS.accel[UPGRADE_COSTS.accel.length - 1];
     const armorCost = armorMax ? 0 : UPGRADE_COSTS.armor[progress.armorLevel] ?? UPGRADE_COSTS.armor[UPGRADE_COSTS.armor.length - 1];
     const nitroCost = nitroMax ? 0 : UPGRADE_COSTS.nitro[progress.nitroLevel] ?? UPGRADE_COSTS.nitro[UPGRADE_COSTS.nitro.length - 1];
 
@@ -312,23 +319,42 @@ export class MenuManager {
             ${bikeCards}
           </div>
 
-          <div class="rr-upgrades-row">
+          <div class="rr-section-label">PERFORMANCE UPGRADES</div>
+          <div class="rr-upgrades-row rr-upgrades-4">
             <div class="rr-upgrade-card">
               <div>
-                <div class="rr-upgrade-title">Chassis Armor</div>
-                <div class="rr-upgrade-sub">Level ${progress.armorLevel} / ${UPGRADE_COSTS.maxArmorLevel}</div>
+                <div class="rr-upgrade-title">Top Speed</div>
+                <div class="rr-upgrade-sub">Lv ${progress.topSpeedLevel} / ${UPGRADE_COSTS.maxTopSpeedLevel}</div>
               </div>
-              <button class="rr-btn rr-btn-primary rr-btn-sm" data-action="buy-armor" ${armorMax || progress.cash < armorCost ? 'disabled' : ''}>
-                ${armorMax ? 'MAXED' : `UPGRADE $${armorCost.toLocaleString()}`}
+              <button class="rr-btn rr-btn-primary rr-btn-sm" data-action="buy-topspeed" ${topSpeedMax || progress.cash < topSpeedCost ? 'disabled' : ''}>
+                ${topSpeedMax ? 'MAX' : `$${topSpeedCost.toLocaleString()}`}
+              </button>
+            </div>
+            <div class="rr-upgrade-card">
+              <div>
+                <div class="rr-upgrade-title">Acceleration</div>
+                <div class="rr-upgrade-sub">Lv ${progress.accelLevel} / ${UPGRADE_COSTS.maxAccelLevel}</div>
+              </div>
+              <button class="rr-btn rr-btn-primary rr-btn-sm" data-action="buy-accel" ${accelMax || progress.cash < accelCost ? 'disabled' : ''}>
+                ${accelMax ? 'MAX' : `$${accelCost.toLocaleString()}`}
               </button>
             </div>
             <div class="rr-upgrade-card">
               <div>
                 <div class="rr-upgrade-title">Nitro Tank</div>
-                <div class="rr-upgrade-sub">Level ${progress.nitroLevel} / ${UPGRADE_COSTS.maxNitroLevel}</div>
+                <div class="rr-upgrade-sub">Lv ${progress.nitroLevel} / ${UPGRADE_COSTS.maxNitroLevel}</div>
               </div>
               <button class="rr-btn rr-btn-primary rr-btn-sm" data-action="buy-nitro" ${nitroMax || progress.cash < nitroCost ? 'disabled' : ''}>
-                ${nitroMax ? 'MAXED' : `UPGRADE $${nitroCost.toLocaleString()}`}
+                ${nitroMax ? 'MAX' : `$${nitroCost.toLocaleString()}`}
+              </button>
+            </div>
+            <div class="rr-upgrade-card">
+              <div>
+                <div class="rr-upgrade-title">Chassis Armor</div>
+                <div class="rr-upgrade-sub">Lv ${progress.armorLevel} / ${UPGRADE_COSTS.maxArmorLevel}</div>
+              </div>
+              <button class="rr-btn rr-btn-primary rr-btn-sm" data-action="buy-armor" ${armorMax || progress.cash < armorCost ? 'disabled' : ''}>
+                ${armorMax ? 'MAX' : `$${armorCost.toLocaleString()}`}
               </button>
             </div>
           </div>
@@ -348,6 +374,8 @@ export class MenuManager {
 
     this.bindClick('[data-action="back-title"]', () => this.callbacks.onNavigate('title'));
     this.bindClick('[data-action="goto-tracks"]', () => this.callbacks.onNavigate('track-select'));
+    this.bindClick('[data-action="buy-topspeed"]', () => this.callbacks.onBuyTopSpeedUpgrade());
+    this.bindClick('[data-action="buy-accel"]', () => this.callbacks.onBuyAccelUpgrade());
     this.bindClick('[data-action="buy-armor"]', () => this.callbacks.onBuyArmorUpgrade());
     this.bindClick('[data-action="buy-nitro"]', () => this.callbacks.onBuyNitroUpgrade());
     this.bindClick('[data-action="reset-progress"]', () => this.callbacks.onResetProgress());
@@ -379,14 +407,18 @@ export class MenuManager {
           </div>
           <div class="rr-controls-card rr-controls-compact">
             <div class="rr-controls-grid">
-              <div class="rr-ctrl-item"><kbd>W</kbd>/<kbd>&uarr;</kbd> Gas</div>
+              <div class="rr-ctrl-item"><kbd>W</kbd>/<kbd>&uarr;</kbd> Accelerate</div>
               <div class="rr-ctrl-item"><kbd>S</kbd>/<kbd>&darr;</kbd> Brake</div>
-              <div class="rr-ctrl-item"><kbd>A</kbd>/<kbd>D</kbd> Steer</div>
-              <div class="rr-ctrl-item"><kbd>Shift</kbd> Nitro</div>
-              <div class="rr-ctrl-item"><kbd>J</kbd>/<kbd>Z</kbd>/<kbd>Space</kbd> Punch</div>
-              <div class="rr-ctrl-item"><kbd>K</kbd>/<kbd>X</kbd> Kick</div>
-              <div class="rr-ctrl-item"><kbd>L</kbd>/<kbd>C</kbd> Weapon</div>
+              <div class="rr-ctrl-item"><kbd>A</kbd>/<kbd>D</kbd> Steer &amp; Lean</div>
+              <div class="rr-ctrl-item"><kbd>Space</kbd> Nitro Boost</div>
+              <div class="rr-ctrl-item"><kbd>J</kbd>/<kbd>Z</kbd> Attack Left</div>
+              <div class="rr-ctrl-item"><kbd>K</kbd>/<kbd>X</kbd> Attack Right</div>
+              <div class="rr-ctrl-item"><kbd>L</kbd>/<kbd>C</kbd> Kick</div>
               <div class="rr-ctrl-item"><kbd>Esc</kbd>/<kbd>P</kbd> Resume</div>
+            </div>
+            <div class="rr-controls-sub">
+              <span><kbd>M</kbd> SFX Mute</span>
+              <span><kbd>B</kbd> BGM Toggle</span>
             </div>
           </div>
         </div>
@@ -514,7 +546,9 @@ export class MenuManager {
         margin: auto;
       }
       .rr-title-bg {
-        background: radial-gradient(circle at 50% 25%, rgba(249, 115, 22, 0.24), rgba(2, 6, 23, 0.84) 70%);
+        background:
+          radial-gradient(circle at 50% 24%, rgba(255, 46, 136, 0.24), rgba(249, 115, 22, 0.14) 36%, rgba(2, 6, 23, 0.86) 72%),
+          linear-gradient(180deg, rgba(15, 7, 36, 0.55) 0%, rgba(2, 6, 23, 0.72) 100%);
       }
       .rr-panel-bg {
         background: rgba(2, 6, 23, 0.88);
@@ -971,29 +1005,34 @@ export class MenuManager {
       .rr-upgrades-row {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px;
-        margin-top: 12px;
+        gap: 10px;
+        margin-top: 4px;
+      }
+      .rr-upgrades-4 {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
       }
       .rr-upgrade-card {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 10px 14px;
+        gap: 6px;
+        padding: 8px 10px;
         border-radius: 10px;
         background: #0f172a;
         border: 1px solid rgba(148, 163, 184, 0.35);
       }
       .rr-upgrade-title {
         font-weight: 800;
-        font-size: 14px;
+        font-size: 12px;
+        white-space: nowrap;
       }
       .rr-upgrade-sub {
-        font-size: 12px;
+        font-size: 11px;
         color: #94a3b8;
       }
       .rr-section-label {
-        margin: 14px 0 8px;
-        font-size: 11px;
+        margin: 10px 0 6px;
+        font-size: 10px;
         font-weight: 900;
         letter-spacing: 0.14em;
         color: #fbbf24;
@@ -1129,7 +1168,8 @@ export class MenuManager {
         .rr-track-grid,
         .rr-bike-grid,
         .rr-weapon-grid,
-        .rr-upgrades-row {
+        .rr-upgrades-row,
+        .rr-upgrades-4 {
           grid-template-columns: 1fr;
         }
         .rr-controls-grid {

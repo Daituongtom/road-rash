@@ -2,7 +2,7 @@ export type GameScreen = 'title' | 'track-select' | 'shop' | 'racing' | 'paused'
 
 export type TrackId = 'pacific-coast' | 'sierra-nevada' | 'napa-midnight';
 
-export type WeaponType = 'none' | 'club' | 'chain' | 'crowbar';
+export type WeaponType = 'none' | 'bat' | 'chain' | 'crowbar';
 
 export type AttackSide = 'left' | 'right';
 
@@ -22,9 +22,9 @@ export interface InputState {
   down: boolean;
   left: boolean;
   right: boolean;
-  punch: boolean;
+  attackLeft: boolean;
+  attackRight: boolean;
   kick: boolean;
-  weapon: boolean;
   nitro: boolean;
 }
 
@@ -176,6 +176,8 @@ export interface SoundEvent {
   type:
     | 'punch'
     | 'kick'
+    | 'bat-hit'
+    | 'chain-hit'
     | 'weapon-swing'
     | 'weapon-hit'
     | 'crash'
@@ -198,6 +200,8 @@ export interface PlayerProgress {
   equippedBikeId: string;
   armorLevel: number;
   nitroLevel: number;
+  topSpeedLevel: number;
+  accelLevel: number;
   startingWeapon: WeaponType;
   unlockedTracks: TrackId[];
   bestRanks: Partial<Record<TrackId, number>>;
@@ -234,6 +238,10 @@ export interface RaceState {
   countdown: number;
   raceTime: number;
   cameraShake: number;
+  hitStopTimer: number;
+  fovZoom: number;
+  offroadBump: number;
+  chaosLevel: number;
   activeRivalId: string | null;
   copWarning: boolean;
   speedLinesAlpha: number;

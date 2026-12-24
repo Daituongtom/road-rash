@@ -3,8 +3,8 @@ import type { PlayerProgress, RaceState, Racer, TrafficVehicle, WeaponType } fro
 
 const WEAPON_LABELS: Record<WeaponType, string> = {
   none: 'FISTS',
-  club: 'CLUB',
-  chain: 'CHAIN',
+  bat: 'BASEBALL BAT',
+  chain: 'METAL CHAIN',
   crowbar: 'CROWBAR',
 };
 
@@ -336,13 +336,15 @@ export class HudRenderer {
 
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.font = '900 22px "Impact", "Arial Black", sans-serif';
+    const rankNumStr = `${Math.max(1, Math.round(state.player.rank))}`;
+    ctx.font = '900 24px "Impact", "Arial Black", sans-serif';
     ctx.fillStyle = rankColor;
-    ctx.fillText(ordinal(state.player.rank), panelX + 12, panelY + 23);
+    ctx.fillText(rankNumStr, panelX + 12, panelY + 24);
+    const numW = ctx.measureText(rankNumStr).width;
 
-    ctx.font = '700 11px "Courier New", monospace';
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillText(`/${totalRacers}`, panelX + 58, panelY + 25);
+    ctx.font = '700 13px "Courier New", monospace';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText(`/${totalRacers}`, panelX + 15 + numW, panelY + 26);
 
     // Cash + KOs in center-right
     ctx.textAlign = 'right';
@@ -366,7 +368,7 @@ export class HudRenderer {
     // Distance progress bar
     const barX = panelX + 14;
     const barW = panelW - 28;
-    const barY = panelY + 41;
+    const barY = panelY + 43;
     const barH = 6;
     const trackLen = Math.max(1, state.trackLength);
 
@@ -539,8 +541,9 @@ export class HudRenderer {
     const hpRatio = Math.max(0, Math.min(1, p.bikeHp / maxBikeHp));
     const nitroRatio = Math.max(0, Math.min(1, p.nitro / 100));
 
-    this.drawMiniBar(ctx, bx, dashY + 13, bw, 10, 'STAM', stamRatio, stamRatio < 0.3 ? '#ef4444' : '#22c55e');
+    this.drawMiniBar(ctx, bx, dashY + 13, bw, 10, 'HP', stamRatio, stamRatio < 0.3 ? '#ef4444' : '#22c55e');
     this.drawMiniBar(ctx, bx, dashY + 36, bw, 10, 'BIKE', hpRatio, hpRatio < 0.3 ? '#ef4444' : '#38bdf8');
+    const nitroActive = (state.fovZoom ?? 0) > 0.08;
     this.drawMiniBar(
       ctx,
       bx,
@@ -549,7 +552,7 @@ export class HudRenderer {
       10,
       'NITRO',
       nitroRatio,
-      nitroRatio > 0.2 ? '#f97316' : '#64748b'
+      nitroActive ? '#facc15' : nitroRatio > 0.2 ? '#f97316' : '#64748b'
     );
 
     // Center-left: Analog + Digital Speedometer
@@ -747,19 +750,22 @@ export class HudRenderer {
       ctx.stroke();
       ctx.fillStyle = '#78350f';
       ctx.fillRect(-10, -2, 20, 3);
-    } else if (weapon === 'club') {
+    } else if (weapon === 'bat') {
       ctx.rotate(-0.45);
-      ctx.fillStyle = '#b45309';
+      // Tapered wooden baseball bat with dark tape grip
+      ctx.fillStyle = '#d99b52';
       ctx.beginPath();
-      ctx.moveTo(-18, -2);
-      ctx.lineTo(18, -6);
-      ctx.lineTo(18, 6);
-      ctx.lineTo(-18, 2);
+      ctx.moveTo(-19, -2);
+      ctx.lineTo(18, -5.5);
+      ctx.quadraticCurveTo(21, 0, 18, 5.5);
+      ctx.lineTo(-19, 2);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = '#fef3c7';
+      ctx.strokeStyle = '#78350f';
       ctx.lineWidth = 1.2;
       ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(-19, -2.5, 9, 5);
     } else if (weapon === 'chain') {
       ctx.strokeStyle = '#cbd5e1';
       ctx.lineWidth = 3;
@@ -783,9 +789,9 @@ export class HudRenderer {
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '800 10px "Arial Black", sans-serif';
+    ctx.font = '800 9px "Arial Black", sans-serif';
     ctx.fillStyle = weapon === 'none' ? '#94a3b8' : '#fed7aa';
-    ctx.fillText(WEAPON_LABELS[weapon], cx, y + h - 10);
+    ctx.fillText(WEAPON_LABELS[weapon], cx, y + h - 9);
   }
 
   private renderCountdown(

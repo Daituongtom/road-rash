@@ -1,5 +1,5 @@
 import './style.css';
-import { GameEngine } from './game/GameEngine';
+import { Game } from './game/Game';
 
 function bootstrap(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -9,8 +9,8 @@ function bootstrap(): void {
     throw new Error('Missing required #game-canvas or #ui-root elements');
   }
 
-  const engine = new GameEngine(canvas, uiRoot);
-  engine.start();
+  const game = new Game(canvas, uiRoot);
+  game.start();
 }
 
 if (document.readyState === 'loading') {

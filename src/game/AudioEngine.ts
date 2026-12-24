@@ -148,14 +148,15 @@ export class AudioEngine {
       this.screechFilter.frequency.setTargetAtTime(1400 + steeringIntensity * 650, now, 0.04);
     }
 
-    // Police siren dual-tone sweep
+    // Police siren continuous dual-tone wail
     if (this.sirenGain && this.sirenOsc) {
       if (copNearby) {
-        this.sirenPhase += dt * 4.2;
-        const hi = Math.sin(this.sirenPhase * Math.PI) >= 0;
-        const sirenFreq = hi ? 840 : 615;
-        this.sirenOsc.frequency.setTargetAtTime(sirenFreq, now, 0.025);
-        this.sirenGain.gain.setTargetAtTime(0.065, now, 0.05);
+        this.sirenPhase += dt * 2.8;
+        const wail = (Math.sin(this.sirenPhase * Math.PI) + 1) * 0.5;
+        const hi = wail > 0.5 ? 1 : 0;
+        const sirenFreq = 590 + wail * 240 + hi * 45;
+        this.sirenOsc.frequency.setTargetAtTime(sirenFreq, now, 0.03);
+        this.sirenGain.gain.setTargetAtTime(0.07, now, 0.05);
       } else {
         this.sirenGain.gain.setTargetAtTime(0, now, 0.09);
       }
@@ -191,10 +192,29 @@ export class AudioEngine {
           this.playTone(now, 'triangle', 220, 68, 0.11, 0.28 * intensity);
           break;
 
+        case 'bat-hit':
+          // Sharp wooden crack + heavy low thud
+          this.playNoiseBurst(now, 0.055, 2200, 0.34 * intensity, 'bandpass', 680);
+          this.playTone(now, 'triangle', 920, 260, 0.06, 0.28 * intensity);
+          this.playTone(now, 'sine', 165, 52, 0.13, 0.32 * intensity);
+          break;
+
+        case 'chain-hit':
+          // Metallic clang + rattling link burst
+          this.playTone(now, 'square', 1180, 420, 0.14, 0.18 * intensity);
+          this.playTone(now, 'sawtooth', 1680, 610, 0.11, 0.12 * intensity);
+          this.playNoiseBurst(now, 0.06, 3600, 0.2 * intensity, 'highpass', 1800);
+          this.playNoiseBurst(now + 0.045, 0.06, 4200, 0.16 * intensity, 'highpass', 2200);
+          this.playNoiseBurst(now + 0.09, 0.07, 3200, 0.12 * intensity, 'bandpass', 1400);
+          break;
+
         case 'crash':
-          this.playNoiseBurst(now, 0.42, 1100, 0.42 * intensity, 'lowpass', 180);
-          this.playTone(now, 'sawtooth', 135, 32, 0.34, 0.32 * intensity);
-          this.playTone(now + 0.04, 'square', 280, 58, 0.22, 0.14 * intensity);
+          // Explosion boom + metallic crunch
+          this.playNoiseBurst(now, 0.48, 1250, 0.46 * intensity, 'lowpass', 150);
+          this.playNoiseBurst(now + 0.03, 0.28, 2800, 0.24 * intensity, 'bandpass', 620);
+          this.playTone(now, 'sawtooth', 135, 28, 0.38, 0.35 * intensity);
+          this.playTone(now, 'sine', 95, 26, 0.42, 0.32 * intensity);
+          this.playTone(now + 0.04, 'square', 310, 56, 0.22, 0.15 * intensity);
           break;
 
         case 'ko':
@@ -246,8 +266,10 @@ export class AudioEngine {
           break;
 
         case 'nitro':
-          this.playNoiseBurst(now, 0.35, 2200, 0.24 * intensity, 'bandpass', 700);
-          this.playTone(now, 'sawtooth', 160, 520, 0.28, 0.16 * intensity);
+          // Filtered jet whoosh sweep + sub turbine boost
+          this.playNoiseBurst(now, 0.4, 650, 0.28 * intensity, 'bandpass', 3200);
+          this.playTone(now, 'sawtooth', 130, 560, 0.32, 0.18 * intensity);
+          this.playTone(now, 'sine', 78, 165, 0.28, 0.22 * intensity);
           break;
 
         case 'oil-slip':
@@ -366,19 +388,19 @@ export class AudioEngine {
     this.bgmNextTime = this.ctx.currentTime + 0.05;
     this.bgmStep = 0;
 
-    const stepDur = 60 / 138 / 2; // 8th-note driving rock pulse at 138 BPM
-    // 16-bar Genesis-inspired bass & riff pattern in E minor
+    const stepDur = 60 / 144 / 2; // Upbeat 90s synth-rock 8th-note pulse at 144 BPM
+    // 16-bar chiptune/Genesis driving rock bass & lead pattern in E minor
     const bassLine = [
       82.41, 82.41, 98.0, 82.41, 82.41, 110.0, 98.0, 82.41,
       65.41, 65.41, 73.42, 65.41, 73.42, 73.42, 98.0, 73.42,
       82.41, 82.41, 98.0, 82.41, 123.47, 110.0, 98.0, 82.41,
-      61.74, 61.74, 73.42, 82.41, 98.0, 98.0, 110.0, 92.5,
+      61.74, 61.74, 73.42, 82.41, 98.0, 110.0, 123.47, 92.5,
     ];
     const leadLine = [
-      0, 329.63, 0, 392.0, 329.63, 0, 440.0, 392.0,
-      0, 261.63, 0, 329.63, 293.66, 0, 392.0, 293.66,
-      0, 329.63, 0, 493.88, 440.0, 0, 392.0, 329.63,
-      369.99, 0, 293.66, 0, 329.63, 392.0, 440.0, 0,
+      0, 329.63, 392.0, 329.63, 440.0, 0, 392.0, 329.63,
+      0, 261.63, 293.66, 329.63, 0, 392.0, 329.63, 293.66,
+      0, 329.63, 0, 493.88, 440.0, 392.0, 329.63, 392.0,
+      369.99, 0, 293.66, 329.63, 392.0, 440.0, 493.88, 0,
     ];
 
     this.bgmTimer = window.setInterval(() => {

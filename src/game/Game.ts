@@ -18,19 +18,24 @@ import type {
   WeaponType,
 } from '../types';
 import { AudioEngine } from './AudioEngine';
-import { createInitialRacers, updateCombatAndAI } from './CombatAndAI';
-import { updatePlayerPhysics } from './Physics';
+import { ParticleSystem } from './ParticleSystem';
+import { Player } from './Player';
+import { Police } from './Police';
 import { Renderer } from './Renderer';
-import { buildTrack, findSegment } from './RoadTrack';
+import { Rival } from './Rival';
+import { Road } from './Road';
+import { Traffic } from './Traffic';
 import { HudRenderer } from '../ui/HudRenderer';
 import { MenuCallbacks, MenuManager } from '../ui/MenuManager';
 
 const STORAGE_KEY = 'road-rash-outlaw-progress-v1';
 const LOGICAL_WIDTH = 1280;
 const LOGICAL_HEIGHT = 720;
+const MAX_DT = 0.05;
+const MAX_SUBSTEP = 1 / 120;
 
 const VALID_TRACK_IDS = new Set<TrackId>(TRACK_ORDER);
-const VALID_WEAPONS = new Set<WeaponType>(['none', 'club', 'chain', 'crowbar']);
+const VALID_WEAPONS = new Set<WeaponType>(['none', 'bat', 'chain', 'crowbar']);
 
 function cloneDefaultProgress(): PlayerProgress {
   return {
@@ -39,17 +44,26 @@ function cloneDefaultProgress(): PlayerProgress {
     equippedBikeId: DEFAULT_PROGRESS.equippedBikeId,
     armorLevel: DEFAULT_PROGRESS.armorLevel,
     nitroLevel: DEFAULT_PROGRESS.nitroLevel,
+    topSpeedLevel: DEFAULT_PROGRESS.topSpeedLevel,
+    accelLevel: DEFAULT_PROGRESS.accelLevel,
     startingWeapon: DEFAULT_PROGRESS.startingWeapon,
     unlockedTracks: [...DEFAULT_PROGRESS.unlockedTracks],
     bestRanks: { ...DEFAULT_PROGRESS.bestRanks },
   };
 }
 
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(value)));
+}
+
 function loadProgress(): PlayerProgress {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return cloneDefaultProgress();
-    const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
+    const parsed = JSON.parse(raw) as Omit<Partial<PlayerProgress>, 'startingWeapon'> & {
+      startingWeapon?: string;
+    };
     const validBikeIds = new Set(BIKES.map((b) => b.id));
 
     const ownedBikeIds = Array.isArray(parsed.ownedBikeIds)
@@ -81,23 +95,28 @@ function loadProgress(): PlayerProgress {
       }
     }
 
-    const startingWeapon: WeaponType =
-      typeof parsed.startingWeapon === 'string' && VALID_WEAPONS.has(parsed.startingWeapon as WeaponType)
-        ? (parsed.startingWeapon as WeaponType)
-        : 'none';
+    // Migrate v1 'club' weapon saves cleanly to v2 'bat'
+    let startingWeapon: WeaponType = 'none';
+    if (parsed.startingWeapon === 'club') {
+      startingWeapon = 'bat';
+    } else if (
+      typeof parsed.startingWeapon === 'string' &&
+      VALID_WEAPONS.has(parsed.startingWeapon as WeaponType)
+    ) {
+      startingWeapon = parsed.startingWeapon as WeaponType;
+    }
 
     return {
-      cash: typeof parsed.cash === 'number' && Number.isFinite(parsed.cash) ? Math.max(0, Math.floor(parsed.cash)) : DEFAULT_PROGRESS.cash,
+      cash:
+        typeof parsed.cash === 'number' && Number.isFinite(parsed.cash)
+          ? Math.max(0, Math.floor(parsed.cash))
+          : DEFAULT_PROGRESS.cash,
       ownedBikeIds,
       equippedBikeId,
-      armorLevel:
-        typeof parsed.armorLevel === 'number' && Number.isFinite(parsed.armorLevel)
-          ? Math.max(0, Math.min(UPGRADE_COSTS.maxArmorLevel, Math.floor(parsed.armorLevel)))
-          : 0,
-      nitroLevel:
-        typeof parsed.nitroLevel === 'number' && Number.isFinite(parsed.nitroLevel)
-          ? Math.max(0, Math.min(UPGRADE_COSTS.maxNitroLevel, Math.floor(parsed.nitroLevel)))
-          : 0,
+      armorLevel: clampInt(parsed.armorLevel, 0, UPGRADE_COSTS.maxArmorLevel, 0),
+      nitroLevel: clampInt(parsed.nitroLevel, 0, UPGRADE_COSTS.maxNitroLevel, 0),
+      topSpeedLevel: clampInt(parsed.topSpeedLevel, 0, UPGRADE_COSTS.maxTopSpeedLevel, 0),
+      accelLevel: clampInt(parsed.accelLevel, 0, UPGRADE_COSTS.maxAccelLevel, 0),
       startingWeapon,
       unlockedTracks,
       bestRanks,
@@ -111,11 +130,21 @@ function saveProgress(progress: PlayerProgress): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
   } catch {
-    // Ignore storage quota / private-mode restrictions
+    // Ignore storage quota or private-mode restrictions
   }
 }
 
-export class GameEngine {
+interface ActiveRaceSession {
+  road: Road;
+  particles: ParticleSystem;
+  player: Player;
+  rivals: Rival[];
+  police: Police;
+  traffic: Traffic;
+  state: RaceState;
+}
+
+export class Game {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly width = LOGICAL_WIDTH;
@@ -131,8 +160,8 @@ export class GameEngine {
   private selectedTrack: TrackId = 'pacific-coast';
   private lastResult: RaceResult | null = null;
 
-  private raceState: RaceState | null = null;
-  private attractState: RaceState;
+  private raceSession: ActiveRaceSession | null = null;
+  private attractSession: ActiveRaceSession;
   private attractTime = 0;
 
   private settlementPending = false;
@@ -148,9 +177,9 @@ export class GameEngine {
     down: false,
     left: false,
     right: false,
-    punch: false,
+    attackLeft: false,
+    attackRight: false,
     kick: false,
-    weapon: false,
     nitro: false,
   };
 
@@ -193,7 +222,7 @@ export class GameEngine {
         this.audio.unlock();
         if (this.progress.unlockedTracks.includes(trackId)) {
           this.selectedTrack = trackId;
-          this.attractState = this.createAttractState(trackId);
+          this.attractSession = this.createSession(trackId, true);
           this.renderUi();
         }
       },
@@ -212,6 +241,14 @@ export class GameEngine {
       onBuyNitroUpgrade: () => {
         this.audio.unlock();
         this.buyNitroUpgrade();
+      },
+      onBuyTopSpeedUpgrade: () => {
+        this.audio.unlock();
+        this.buyTopSpeedUpgrade();
+      },
+      onBuyAccelUpgrade: () => {
+        this.audio.unlock();
+        this.buyAccelUpgrade();
       },
       onSelectWeapon: (weapon: WeaponType) => {
         this.audio.unlock();
@@ -240,7 +277,7 @@ export class GameEngine {
     };
 
     this.menu = new MenuManager(uiRoot, callbacks);
-    this.attractState = this.createAttractState(this.selectedTrack);
+    this.attractSession = this.createSession(this.selectedTrack, true);
 
     this.boundKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
     this.boundKeyUp = (e: KeyboardEvent) => this.handleKeyUp(e);
@@ -282,85 +319,69 @@ export class GameEngine {
     return BIKES.find((b) => b.id === this.progress.equippedBikeId) ?? BIKES[0];
   }
 
-  private createAttractState(trackId: TrackId): RaceState {
+  private createSession(trackId: TrackId, isAttract: boolean): ActiveRaceSession {
     const track = TRACKS[trackId] ?? TRACKS['pacific-coast'];
-    const { segments, trackLength } = buildTrack(track, SEGMENT_LENGTH);
+    const road = new Road(track, SEGMENT_LENGTH);
+    const particles = new ParticleSystem();
     const bike = this.getEquippedBike();
-    const initial = createInitialRacers(track, bike, this.progress);
+    const player = new Player(bike, this.progress);
+    const rivals = Rival.createPack(track, bike);
+    const police = new Police();
+    const traffic = new Traffic(track, road.trackLength, road.segmentLength);
 
-    initial.player.z = SEGMENT_LENGTH * 8;
-    initial.player.speed = bike.maxSpeed * 0.62;
-    initial.player.gear = 3;
-    initial.player.rpm = 0.62;
+    if (isAttract) {
+      player.data.z = road.segmentLength * 8;
+      player.data.speed = player.data.maxSpeed * 0.62;
+      player.data.gear = 3;
+      player.data.rpm = 0.62;
+    }
 
-    return {
+    const state: RaceState = {
       track,
-      segments,
-      trackLength,
-      segmentLength: SEGMENT_LENGTH,
-      player: initial.player,
-      rivals: initial.rivals,
-      cops: initial.cops,
-      traffic: initial.traffic,
+      segments: road.segments,
+      trackLength: road.trackLength,
+      segmentLength: road.segmentLength,
+      player: player.data,
+      rivals: rivals.map((r) => r.data),
+      cops: police.units,
+      traffic: traffic.vehicles,
       particles: [],
       floatingTexts: [],
       soundQueue: [],
-      countdown: 0,
+      countdown: isAttract ? 0 : 3.2,
       raceTime: 0,
       cameraShake: 0,
+      hitStopTimer: 0,
+      fovZoom: 0,
+      offroadBump: 0,
+      chaosLevel: 0,
       activeRivalId: null,
       copWarning: false,
-      speedLinesAlpha: 0.12,
+      speedLinesAlpha: isAttract ? 0.12 : 0,
       bannerText: null,
       bannerColor: '#ffd13b',
       bannerTimer: 0,
       finished: false,
     };
+
+    return { road, particles, player, rivals, police, traffic, state };
   }
 
   private startRace(trackId: TrackId): void {
-    const track = TRACKS[trackId] ?? TRACKS['pacific-coast'];
-    const { segments, trackLength } = buildTrack(track, SEGMENT_LENGTH);
-    const bike = this.getEquippedBike();
-    const initial = createInitialRacers(track, bike, this.progress);
-
     this.clearInput();
     this.lastResult = null;
     this.settlementPending = false;
     this.settlementDelay = 0;
     this.lastCountdownAnnounced = 4;
 
-    this.raceState = {
-      track,
-      segments,
-      trackLength,
-      segmentLength: SEGMENT_LENGTH,
-      player: initial.player,
-      rivals: initial.rivals,
-      cops: initial.cops,
-      traffic: initial.traffic,
-      particles: [],
-      floatingTexts: [],
-      soundQueue: [],
-      countdown: 3.2,
-      raceTime: 0,
-      cameraShake: 0,
-      activeRivalId: null,
-      copWarning: false,
-      speedLinesAlpha: 0,
-      bannerText: null,
-      bannerColor: '#ffd13b',
-      bannerTimer: 0,
-      finished: false,
-    };
-
+    this.raceSession = this.createSession(trackId, false);
     this.screen = 'racing';
     this.renderUi();
   }
 
   private navigateTo(screen: GameScreen): void {
     if (screen === 'racing') {
-      if (this.raceState && this.screen === 'paused') {
+      if (this.raceSession && this.screen === 'paused') {
         this.resumeRace();
       } else {
         this.startRace(this.selectedTrack);
@@ -370,10 +391,10 @@ export class GameEngine {
 
     this.clearInput();
     if (screen !== 'paused') {
-      this.raceState = null;
+      this.raceSession = null;
       this.settlementPending = false;
       this.audio.updateEngine(0, 0, 1, false, false, false, 0);
-      this.attractState = this.createAttractState(this.selectedTrack);
+      this.attractSession = this.createSession(this.selectedTrack, true);
     }
 
     this.screen = screen;
@@ -381,7 +402,7 @@ export class GameEngine {
   }
 
   private pauseRace(): void {
-    if (this.screen !== 'racing' || !this.raceState || this.settlementPending) return;
+    if (this.screen !== 'racing' || !this.raceSession || this.settlementPending) return;
     this.clearInput();
     this.screen = 'paused';
     this.audio.updateEngine(0, 0, 1, false, false, false, 0);
@@ -389,7 +410,7 @@ export class GameEngine {
   }
 
   private resumeRace(): void {
-    if (this.screen !== 'paused' || !this.raceState) return;
+    if (this.screen !== 'paused' || !this.raceSession) return;
     this.clearInput();
     this.screen = 'racing';
     this.lastFrameTime = performance.now();
@@ -419,7 +440,7 @@ export class GameEngine {
     this.progress.ownedBikeIds.push(bike.id);
     this.progress.equippedBikeId = bike.id;
     saveProgress(this.progress);
-    this.attractState = this.createAttractState(this.selectedTrack);
+    this.attractSession = this.createSession(this.selectedTrack, true);
     this.renderUi();
   }
 
@@ -427,7 +448,7 @@ export class GameEngine {
     if (!this.progress.ownedBikeIds.includes(bikeId)) return;
     this.progress.equippedBikeId = bikeId;
     saveProgress(this.progress);
-    this.attractState = this.createAttractState(this.selectedTrack);
+    this.attractSession = this.createSession(this.selectedTrack, true);
     this.renderUi();
   }
 
@@ -455,6 +476,30 @@ export class GameEngine {
     this.renderUi();
   }
 
+  private buyTopSpeedUpgrade(): void {
+    const lvl = this.progress.topSpeedLevel;
+    if (lvl >= UPGRADE_COSTS.maxTopSpeedLevel) return;
+    const cost = UPGRADE_COSTS.topSpeed[lvl];
+    if (this.progress.cash < cost) return;
+
+    this.progress.cash -= cost;
+    this.progress.topSpeedLevel = lvl + 1;
+    saveProgress(this.progress);
+    this.renderUi();
+  }
+
+  private buyAccelUpgrade(): void {
+    const lvl = this.progress.accelLevel;
+    if (lvl >= UPGRADE_COSTS.maxAccelLevel) return;
+    const cost = UPGRADE_COSTS.accel[lvl];
+    if (this.progress.cash < cost) return;
+
+    this.progress.cash -= cost;
+    this.progress.accelLevel = lvl + 1;
+    saveProgress(this.progress);
+    this.renderUi();
+  }
+
   private selectWeapon(weapon: WeaponType): void {
     if (!VALID_WEAPONS.has(weapon)) return;
     if (this.progress.startingWeapon === weapon) return;
@@ -473,7 +518,7 @@ export class GameEngine {
     this.selectedTrack = 'pacific-coast';
     this.lastResult = null;
     saveProgress(this.progress);
-    this.attractState = this.createAttractState(this.selectedTrack);
+    this.attractSession = this.createSession(this.selectedTrack, true);
     this.renderUi();
   }
 
@@ -487,9 +532,9 @@ export class GameEngine {
     this.input.down = false;
     this.input.left = false;
     this.input.right = false;
-    this.input.punch = false;
+    this.input.attackLeft = false;
+    this.input.attackRight = false;
     this.input.kick = false;
-    this.input.weapon = false;
     this.input.nitro = false;
   }
 
@@ -553,19 +598,19 @@ export class GameEngine {
       case 'KeyD':
         this.input.right = pressed;
         break;
-      case 'KeyZ':
       case 'KeyJ':
-      case 'Space':
-        this.input.punch = pressed;
+      case 'KeyZ':
+        this.input.attackLeft = pressed;
         break;
-      case 'KeyX':
       case 'KeyK':
+      case 'KeyX':
+        this.input.attackRight = pressed;
+        break;
+      case 'KeyL':
+      case 'KeyC':
         this.input.kick = pressed;
         break;
-      case 'KeyC':
-      case 'KeyL':
-        this.input.weapon = pressed;
-        break;
+      case 'Space':
       case 'ShiftLeft':
       case 'ShiftRight':
         this.input.nitro = pressed;
@@ -580,25 +625,25 @@ export class GameEngine {
 
     const rawDt = (now - this.lastFrameTime) / 1000;
     this.lastFrameTime = now;
-    const dt = Math.min(Math.max(rawDt, 0), 0.05);
+    const dt = Math.min(Math.max(rawDt, 0), MAX_DT);
 
-    if (this.screen === 'racing' && this.raceState) {
-      this.updateRacing(this.raceState, dt);
-      this.renderer.render(this.raceState);
-      this.hud.render(this.ctx, this.width, this.height, this.raceState, this.progress);
-    } else if (this.screen === 'paused' && this.raceState) {
-      this.renderer.render(this.raceState);
-      this.hud.render(this.ctx, this.width, this.height, this.raceState, this.progress);
+    if (this.screen === 'racing' && this.raceSession) {
+      this.updateRacing(this.raceSession, dt);
+      this.renderer.render(this.raceSession.state);
+      this.hud.render(this.ctx, this.width, this.height, this.raceSession.state, this.progress);
+    } else if (this.screen === 'paused' && this.raceSession) {
+      this.renderer.render(this.raceSession.state);
+      this.hud.render(this.ctx, this.width, this.height, this.raceSession.state, this.progress);
     } else {
       this.updateAttractMode(dt);
-      this.renderer.render(this.attractState);
+      this.renderer.render(this.attractSession.state);
     }
 
     this.rafId = requestAnimationFrame((ts) => this.loop(ts));
   }
 
   private updateAttractMode(dt: number): void {
-    const state = this.attractState;
+    const { road, state } = this.attractSession;
     this.attractTime += dt;
 
     const player = state.player;
@@ -606,14 +651,15 @@ export class GameEngine {
     player.speed = cruiseSpeed;
     player.z += cruiseSpeed * dt;
 
-    const wrapLimit = state.trackLength - state.segmentLength * 35;
+    const wrapLimit = road.trackLength - road.segmentLength * 35;
     if (player.z >= wrapLimit) {
-      player.z = state.segmentLength * 8;
+      player.z = road.segmentLength * 8;
     }
 
-    const seg = findSegment(state.segments, state.segmentLength, player.z);
+    const seg = road.findSegment(player.z);
     const targetX = Math.sin(this.attractTime * 0.55) * 0.34;
-    player.x += (targetX - player.x) * Math.min(1, dt * 2.4);
+    const alpha = 1 - Math.exp(-2.4 * dt);
+    player.x += (targetX - player.x) * alpha;
     player.lean = Math.max(-0.7, Math.min(0.7, -seg.curve * 0.14 + (targetX - player.x) * 1.4));
     player.y = seg.p1.world.y;
 
@@ -622,54 +668,85 @@ export class GameEngine {
       rival.speed = rival.maxSpeed * (0.58 + (i % 3) * 0.05);
       rival.z += rival.speed * dt;
       if (rival.z >= wrapLimit) {
-        rival.z = state.segmentLength * (10 + i * 6);
+        rival.z = road.segmentLength * (10 + i * 5);
       }
-      const rSeg = findSegment(state.segments, state.segmentLength, rival.z);
+      const rSeg = road.findSegment(rival.z);
       rival.y = rSeg.p1.world.y;
     }
 
     for (let i = 0; i < state.traffic.length; i++) {
       const car = state.traffic[i];
       car.z += (car.oncoming ? -car.speed : car.speed) * dt;
-      if (car.z < 0) car.z += state.trackLength;
-      if (car.z >= state.trackLength) car.z -= state.trackLength;
+      if (car.z < 0) car.z += road.trackLength;
+      if (car.z >= road.trackLength) car.z -= road.trackLength;
     }
   }
 
-  private updateRacing(state: RaceState, dt: number): void {
-    // Handle 3-2-1-GO countdown
-    if (state.countdown > 0) {
-      state.countdown = Math.max(0, state.countdown - dt);
-      const ceilSec = Math.ceil(state.countdown);
-      if (ceilSec < this.lastCountdownAnnounced && ceilSec > 0) {
-        this.lastCountdownAnnounced = ceilSec;
-        state.soundQueue.push({ type: 'countdown', intensity: 0.75 });
-      }
-      if (state.countdown === 0 && this.lastCountdownAnnounced > 0) {
-        this.lastCountdownAnnounced = 0;
-        state.soundQueue.push({ type: 'go', intensity: 1.0 });
-      }
-    } else if (!this.settlementPending && !state.finished) {
-      state.raceTime += dt;
-    }
-
-    updatePlayerPhysics(state, this.input, dt);
-    updateCombatAndAI(state, this.input, dt);
-
-    // Drain sound queue
+  private drainSoundQueue(state: RaceState): void {
     while (state.soundQueue.length > 0) {
       const ev = state.soundQueue.shift();
       if (ev) {
         this.audio.playEvent(ev);
       }
     }
+  }
+
+  private updateRacing(session: ActiveRaceSession, dt: number): void {
+    const { road, particles, player: playerObj, rivals, police, traffic, state } = session;
+
+    // 50ms Hit-Stop freeze-frame on heavy melee impacts (still drain SFX & render micro-shake)
+    if (state.hitStopTimer > 0) {
+      state.hitStopTimer = Math.max(0, state.hitStopTimer - dt);
+      this.drainSoundQueue(state);
+      return;
+    }
+
+    // Sub-step physics & combat at <= 1/120s for identical feel on 60Hz/120Hz/144Hz displays
+    const subSteps = Math.max(1, Math.ceil(dt / MAX_SUBSTEP));
+    const stepDt = dt / subSteps;
+
+    for (let s = 0; s < subSteps; s++) {
+      if (state.hitStopTimer > 0) {
+        break;
+      }
+
+      if (state.countdown > 0) {
+        state.countdown = Math.max(0, state.countdown - stepDt);
+        const ceilSec = Math.ceil(state.countdown);
+        if (ceilSec < this.lastCountdownAnnounced && ceilSec > 0) {
+          this.lastCountdownAnnounced = ceilSec;
+          state.soundQueue.push({ type: 'countdown', intensity: 0.75 });
+        }
+        if (state.countdown === 0 && this.lastCountdownAnnounced > 0) {
+          this.lastCountdownAnnounced = 0;
+          state.soundQueue.push({ type: 'go', intensity: 1.0 });
+        }
+      } else if (!this.settlementPending && !state.finished) {
+        state.raceTime += stepDt;
+      }
+
+      playerObj.update(state, road, particles, this.input, stepDt);
+
+      for (let i = 0; i < rivals.length; i++) {
+        rivals[i].update(state, road, traffic, particles, stepDt);
+      }
+
+      police.update(state, road, playerObj, particles, stepDt);
+      traffic.update(state, playerObj, rivals, particles, stepDt);
+      Rival.resolveCombat(state, playerObj, rivals, police, particles, stepDt);
+      particles.update(state, stepDt);
+    }
+
+    this.drainSoundQueue(state);
 
     // Continuous motorcycle engine, tire screech, and siren synthesis
     const player = state.player;
-    const speedRatio = Math.min(1.25, player.speed / Math.max(1, player.maxSpeed));
+    const speedRatio = Math.min(1.3, player.speed / Math.max(1, player.maxSpeed));
     const isCrashing = player.state === 'crashing' || player.state === 'running-to-bike';
     const steeringIntensity =
-      (this.input.left || this.input.right) && speedRatio > 0.35 ? Math.min(1, Math.abs(player.lean)) : 0;
+      (this.input.left || this.input.right) && speedRatio > 0.35
+        ? Math.min(1, Math.abs(player.lean))
+        : 0;
 
     this.audio.updateEngine(
       speedRatio,
@@ -731,9 +808,10 @@ export class GameEngine {
   }
 
   private finishRaceAndSettle(): void {
-    const state = this.raceState;
-    if (!state) return;
+    const session = this.raceSession;
+    if (!session) return;
 
+    const { state } = session;
     const player = state.player;
     const track = state.track;
     const equippedBike = this.getEquippedBike();
@@ -795,10 +873,10 @@ export class GameEngine {
     };
 
     this.settlementPending = false;
-    this.raceState = null;
+    this.raceSession = null;
     this.clearInput();
     this.audio.updateEngine(0, 0, 1, false, false, false, 0);
-    this.attractState = this.createAttractState(this.selectedTrack);
+    this.attractSession = this.createSession(this.selectedTrack, true);
 
     this.screen = 'results';
     this.renderUi();
