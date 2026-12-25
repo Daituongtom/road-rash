@@ -16,6 +16,7 @@ export interface MenuCallbacks {
   onRestart: () => void;
   onToggleMute: () => void;
   onToggleBgm: () => void;
+  onToggleTouchControls: () => void;
   onResetProgress: () => void;
 }
 
@@ -62,6 +63,7 @@ export class MenuManager {
   private callbacks: MenuCallbacks;
   private muted = false;
   private bgmEnabled = true;
+  private touchEnabled = false;
 
   constructor(root: HTMLElement, callbacks: MenuCallbacks) {
     this.root = root;
@@ -81,6 +83,16 @@ export class MenuManager {
     bgmBtns.forEach((btn) => {
       btn.textContent = bgmEnabled ? 'BGM: ON' : 'BGM: OFF';
       btn.classList.toggle('rr-btn-muted', !bgmEnabled);
+    });
+  }
+
+  public updateTouchButton(enabled: boolean): void {
+    this.touchEnabled = enabled;
+    const touchBtns = this.root.querySelectorAll<HTMLButtonElement>('[data-action="toggle-touch"]');
+    touchBtns.forEach((btn) => {
+      btn.textContent = enabled ? 'TOUCH: ON' : 'TOUCH: OFF';
+      btn.classList.toggle('rr-btn-on', enabled);
+      btn.classList.toggle('rr-btn-muted', !enabled);
     });
   }
 
@@ -117,15 +129,23 @@ export class MenuManager {
     }
 
     this.updateAudioButtons(this.muted, this.bgmEnabled);
+    this.updateTouchButton(this.touchEnabled);
   }
 
   private renderTitle(progress: PlayerProgress, selectedTrack: TrackId): void {
     const track = TRACKS[selectedTrack] ?? TRACKS['pacific-coast'];
+    const isCoarse =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+    const showTouchHint = this.touchEnabled || isCoarse;
+
     this.root.innerHTML = `
       <div class="rr-overlay rr-title-bg">
         <div class="rr-audio-corner">
-          <button class="rr-chip-btn" data-action="toggle-mute">SFX: ON</button>
-          <button class="rr-chip-btn" data-action="toggle-bgm">BGM: ON</button>
+          <button type="button" class="rr-chip-btn" data-action="toggle-touch">TOUCH: OFF</button>
+          <button type="button" class="rr-chip-btn" data-action="toggle-mute">SFX: ON</button>
+          <button type="button" class="rr-chip-btn" data-action="toggle-bgm">BGM: ON</button>
         </div>
 
         <div class="rr-title-wrap">
@@ -134,13 +154,18 @@ export class MenuManager {
           <div class="rr-subline">Next Run: <strong>${track.name}</strong> (${track.difficulty}) &bull; 12 Racers &bull; Bank: <strong class="rr-cash">$${progress.cash.toLocaleString()}</strong></div>
 
           <div class="rr-main-actions">
-            <button class="rr-btn rr-btn-primary rr-btn-lg" data-action="start-race">START RACE</button>
-            <button class="rr-btn rr-btn-secondary" data-action="goto-tracks">TRACK SELECT</button>
-            <button class="rr-btn rr-btn-secondary" data-action="goto-shop">GARAGE</button>
+            <button type="button" class="rr-btn rr-btn-primary rr-btn-lg" data-action="start-race">START RACE</button>
+            <button type="button" class="rr-btn rr-btn-secondary" data-action="goto-tracks">TRACK SELECT</button>
+            <button type="button" class="rr-btn rr-btn-secondary" data-action="goto-shop">GARAGE</button>
           </div>
 
           <div class="rr-controls-card">
             <div class="rr-controls-title">CONTROLS</div>
+            ${
+              showTouchHint
+                ? `<div class="rr-touch-hint">Touch Controls ready: slide left pad to steer, Auto-Gas cruises automatically, tap BRAKE / ATK L / ATK R / KICK / NITRO on right.</div>`
+                : ''
+            }
             <div class="rr-controls-grid">
               <div class="rr-ctrl-item"><kbd>W</kbd>/<kbd>&uarr;</kbd> Accelerate</div>
               <div class="rr-ctrl-item"><kbd>S</kbd>/<kbd>&darr;</kbd> Brake</div>
@@ -400,8 +425,9 @@ export class MenuManager {
             <button class="rr-btn rr-btn-primary" data-action="resume">RESUME</button>
             <button class="rr-btn rr-btn-secondary" data-action="restart">RESTART RACE</button>
             <div class="rr-modal-row">
-              <button class="rr-chip-btn" data-action="toggle-mute">SFX: ON</button>
-              <button class="rr-chip-btn" data-action="toggle-bgm">BGM: ON</button>
+              <button type="button" class="rr-chip-btn" data-action="toggle-touch">TOUCH: OFF</button>
+              <button type="button" class="rr-chip-btn" data-action="toggle-mute">SFX: ON</button>
+              <button type="button" class="rr-chip-btn" data-action="toggle-bgm">BGM: ON</button>
             </div>
             <button class="rr-btn rr-btn-ghost" data-action="quit-menu">QUIT TO MENU</button>
           </div>
@@ -516,6 +542,7 @@ export class MenuManager {
   private bindCommonAudio(): void {
     this.bindClick('[data-action="toggle-mute"]', () => this.callbacks.onToggleMute());
     this.bindClick('[data-action="toggle-bgm"]', () => this.callbacks.onToggleBgm());
+    this.bindClick('[data-action="toggle-touch"]', () => this.callbacks.onToggleTouchControls());
   }
 
   private bindClick(selector: string, handler: () => void): void {
@@ -534,11 +561,14 @@ export class MenuManager {
         display: flex;
         align-items: flex-start;
         justify-content: center;
-        padding: 16px;
+        padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
         box-sizing: border-box;
         font-family: "Trebuchet MS", system-ui, sans-serif;
         color: #f8fafc;
         overflow-y: auto;
+        overflow-x: hidden;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-y;
       }
       .rr-overlay > .rr-title-wrap,
       .rr-overlay > .rr-panel-shell,
@@ -560,10 +590,23 @@ export class MenuManager {
       }
       .rr-audio-corner {
         position: absolute;
-        top: 16px;
-        right: 16px;
+        top: max(14px, env(safe-area-inset-top));
+        right: max(14px, env(safe-area-inset-right));
         display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
         gap: 8px;
+        z-index: 2;
+      }
+      .rr-touch-hint {
+        margin-bottom: 10px;
+        padding: 7px 10px;
+        border-radius: 7px;
+        background: rgba(14, 116, 144, 0.25);
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        font-size: 11px;
+        color: #bae6fd;
+        line-height: 1.35;
       }
       .rr-title-wrap {
         width: 100%;
@@ -681,6 +724,12 @@ export class MenuManager {
         font-weight: 800;
         padding: 6px 12px;
         letter-spacing: 0.05em;
+        white-space: nowrap;
+      }
+      .rr-chip-btn.rr-btn-on {
+        color: #86efac;
+        border-color: rgba(74, 222, 128, 0.65);
+        background: rgba(20, 83, 45, 0.45);
       }
       .rr-chip-btn.rr-btn-muted {
         color: #94a3b8;
@@ -1165,6 +1214,26 @@ export class MenuManager {
         gap: 10px;
       }
       @media (max-width: 780px) {
+        .rr-overlay.rr-title-bg {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .rr-audio-corner {
+          position: static;
+          justify-content: center;
+          margin-bottom: 10px;
+        }
+        .rr-overlay .rr-panel-shell {
+          padding: 12px;
+        }
+        .rr-overlay .rr-panel-header {
+          flex-wrap: wrap;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .rr-overlay .rr-heading {
+          font-size: 22px;
+        }
         .rr-track-grid,
         .rr-bike-grid,
         .rr-weapon-grid,
@@ -1174,6 +1243,82 @@ export class MenuManager {
         }
         .rr-controls-grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
+          justify-items: start;
+          gap: 8px 10px;
+        }
+        .rr-main-actions {
+          width: 100%;
+          flex-direction: column;
+        }
+        .rr-main-actions .rr-btn {
+          width: 100%;
+        }
+        .rr-overlay .rr-btn,
+        .rr-overlay .rr-btn-sm,
+        .rr-chip-btn,
+        .rr-weapon-btn {
+          min-height: 44px;
+        }
+        .rr-results-actions {
+          grid-template-columns: 1fr;
+        }
+        .rr-panel-footer {
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .rr-panel-footer .rr-btn {
+          width: 100%;
+        }
+        .rr-modal {
+          padding: 16px;
+        }
+        .rr-modal-row {
+          flex-wrap: wrap;
+        }
+      }
+      @media (max-height: 460px) and (orientation: landscape) {
+        .rr-overlay {
+          padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+        }
+        .rr-title-wrap {
+          gap: 8px;
+        }
+        .rr-logo {
+          font-size: clamp(40px, 11vh, 62px);
+        }
+        .rr-overlay .rr-panel-shell {
+          padding: 10px 14px;
+        }
+        .rr-overlay .rr-panel-header {
+          margin-bottom: 8px;
+        }
+        .rr-overlay .rr-heading {
+          font-size: 20px;
+        }
+        .rr-track-preview {
+          height: 60px;
+        }
+        .rr-track-grid,
+        .rr-bike-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 8px;
+        }
+        .rr-upgrades-4,
+        .rr-weapon-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 8px;
+        }
+        .rr-overlay .rr-btn,
+        .rr-overlay .rr-btn-sm,
+        .rr-chip-btn {
+          min-height: 38px;
+        }
+        .rr-modal {
+          max-width: 560px;
+          padding: 14px 16px;
+        }
+        .rr-controls-compact .rr-controls-grid {
+          grid-template-columns: repeat(4, minmax(0, max-content));
         }
       }
     `;

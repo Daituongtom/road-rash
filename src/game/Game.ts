@@ -27,6 +27,7 @@ import { Road } from './Road';
 import { Traffic } from './Traffic';
 import { HudRenderer } from '../ui/HudRenderer';
 import { MenuCallbacks, MenuManager } from '../ui/MenuManager';
+import { TouchControls } from '../ui/TouchControls';
 
 const STORAGE_KEY = 'road-rash-outlaw-progress-v1';
 const LOGICAL_WIDTH = 1280;
@@ -36,6 +37,32 @@ const MAX_SUBSTEP = 1 / 120;
 
 const VALID_TRACK_IDS = new Set<TrackId>(TRACK_ORDER);
 const VALID_WEAPONS = new Set<WeaponType>(['none', 'bat', 'chain', 'crowbar']);
+
+function createEmptyInput(): InputState {
+  return {
+    up: false,
+    down: false,
+    left: false,
+    right: false,
+    attackLeft: false,
+    attackRight: false,
+    kick: false,
+    nitro: false,
+  };
+}
+
+function detectTouchDevice(): boolean {
+  try {
+    const coarse =
+      typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+    const hasTouch =
+      'ontouchstart' in window ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+    return coarse || hasTouch;
+  } catch {
+    return false;
+  }
+}
 
 function cloneDefaultProgress(): PlayerProgress {
   return {
@@ -147,6 +174,7 @@ interface ActiveRaceSession {
 export class Game {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
+  private readonly appRoot: HTMLElement | null;
   private readonly width = LOGICAL_WIDTH;
   private readonly height = LOGICAL_HEIGHT;
 
@@ -154,11 +182,13 @@ export class Game {
   private readonly hud: HudRenderer;
   private readonly audio: AudioEngine;
   private readonly menu: MenuManager;
+  private readonly touchControls: TouchControls | null;
 
   private screen: GameScreen = 'title';
   private progress: PlayerProgress;
   private selectedTrack: TrackId = 'pacific-coast';
   private lastResult: RaceResult | null = null;
+  private touchEnabled: boolean;
 
   private raceSession: ActiveRaceSession | null = null;
   private attractSession: ActiveRaceSession;
@@ -167,32 +197,34 @@ export class Game {
   private settlementPending = false;
   private settlementDelay = 0;
   private lastCountdownAnnounced = 4;
+  private lastVibrateMs = 0;
 
   private rafId = 0;
   private lastFrameTime = 0;
   private running = false;
 
-  private readonly input: InputState = {
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-    attackLeft: false,
-    attackRight: false,
-    kick: false,
-    nitro: false,
-  };
+  private readonly keyInput: InputState = createEmptyInput();
+  private touchInput: InputState = createEmptyInput();
+  private readonly effectiveInput: InputState = createEmptyInput();
 
   private readonly boundKeyDown: (e: KeyboardEvent) => void;
   private readonly boundKeyUp: (e: KeyboardEvent) => void;
   private readonly boundUnlockAudio: () => void;
   private readonly boundBlur: () => void;
+  private readonly boundVisibilityChange: () => void;
+  private readonly boundFullscreenChange: () => void;
   private readonly boundResize: () => void;
 
-  constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    uiRoot: HTMLElement,
+    touchRoot?: HTMLElement | null,
+    appRoot?: HTMLElement | null
+  ) {
     this.canvas = canvas;
     this.canvas.width = this.width;
     this.canvas.height = this.height;
+    this.appRoot = appRoot ?? document.getElementById('app');
 
     const ctx = canvas.getContext('2d');
     if (!ctx) {
@@ -201,6 +233,7 @@ export class Game {
     this.ctx = ctx;
 
     this.progress = loadProgress();
+    this.touchEnabled = detectTouchDevice();
     this.renderer = new Renderer(this.ctx, this.width, this.height);
     this.hud = new HudRenderer();
     this.audio = new AudioEngine();
@@ -270,6 +303,10 @@ export class Game {
         this.audio.unlock();
         this.toggleBgm();
       },
+      onToggleTouchControls: () => {
+        this.audio.unlock();
+        this.toggleTouchControls();
+      },
       onResetProgress: () => {
         this.audio.unlock();
         this.resetProgress();
@@ -277,12 +314,47 @@ export class Game {
     };
 
     this.menu = new MenuManager(uiRoot, callbacks);
+
+    const resolvedTouchRoot = touchRoot ?? document.getElementById('touch-root');
+    this.touchControls = resolvedTouchRoot
+      ? new TouchControls(resolvedTouchRoot, {
+          onInputChange: (nextTouchInput: InputState) => {
+            this.touchInput = { ...nextTouchInput };
+          },
+          onPause: () => {
+            this.audio.unlock();
+            this.pauseRace();
+          },
+          onToggleMute: () => {
+            this.audio.unlock();
+            this.toggleMute();
+          },
+          onToggleBgm: () => {
+            this.audio.unlock();
+            this.toggleBgm();
+          },
+          onToggleFullscreen: () => {
+            this.audio.unlock();
+            this.toggleFullscreen();
+          },
+          onUserGesture: () => {
+            this.audio.unlock();
+          },
+        })
+      : null;
+
     this.attractSession = this.createSession(this.selectedTrack, true);
 
     this.boundKeyDown = (e: KeyboardEvent) => this.handleKeyDown(e);
     this.boundKeyUp = (e: KeyboardEvent) => this.handleKeyUp(e);
     this.boundUnlockAudio = () => this.audio.unlock();
     this.boundBlur = () => this.clearInput();
+    this.boundVisibilityChange = () => {
+      if (document.hidden && this.screen === 'racing') {
+        this.pauseRace();
+      }
+    };
+    this.boundFullscreenChange = () => this.syncFullscreenState();
     this.boundResize = () => this.renderer.resize(this.width, this.height);
   }
 
@@ -293,9 +365,14 @@ export class Game {
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('pointerdown', this.boundUnlockAudio, { passive: true });
+    window.addEventListener('touchstart', this.boundUnlockAudio, { passive: true });
     window.addEventListener('blur', this.boundBlur);
+    document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    document.addEventListener('fullscreenchange', this.boundFullscreenChange);
     window.addEventListener('resize', this.boundResize);
 
+    this.syncLayoutState();
+    this.syncFullscreenState();
     this.renderUi();
     this.lastFrameTime = performance.now();
     this.rafId = requestAnimationFrame((ts) => this.loop(ts));
@@ -310,13 +387,71 @@ export class Game {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('pointerdown', this.boundUnlockAudio);
+    window.removeEventListener('touchstart', this.boundUnlockAudio);
     window.removeEventListener('blur', this.boundBlur);
+    document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+    document.removeEventListener('fullscreenchange', this.boundFullscreenChange);
     window.removeEventListener('resize', this.boundResize);
+    this.touchControls?.destroy();
     this.audio.stopAll();
   }
 
   private getEquippedBike(): BikeSpec {
     return BIKES.find((b) => b.id === this.progress.equippedBikeId) ?? BIKES[0];
+  }
+
+  private vibrate(durationMs: number): void {
+    if (!this.touchEnabled) return;
+    const now = performance.now();
+    if (now - this.lastVibrateMs < 90) return;
+    this.lastVibrateMs = now;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(durationMs);
+      }
+    } catch {
+      // Ignore browsers that block or disallow vibration
+    }
+  }
+
+  private isFullscreenActive(): boolean {
+    try {
+      return Boolean(document.fullscreenElement);
+    } catch {
+      return false;
+    }
+  }
+
+  private toggleFullscreen(): void {
+    try {
+      if (this.isFullscreenActive()) {
+        if (typeof document.exitFullscreen === 'function') {
+          void document.exitFullscreen().catch(() => {});
+        }
+      } else {
+        const target = this.appRoot ?? document.documentElement;
+        if (target && typeof target.requestFullscreen === 'function') {
+          void target.requestFullscreen().catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore unsupported fullscreen environments
+    }
+  }
+
+  private syncFullscreenState(): void {
+    this.touchControls?.updateFullscreenState(this.isFullscreenActive());
+  }
+
+  private syncLayoutState(): void {
+    const isRacing = this.screen === 'racing';
+    if (this.appRoot) {
+      this.appRoot.classList.toggle('is-racing', isRacing);
+      this.appRoot.classList.toggle('touch-enabled', this.touchEnabled);
+    }
+    this.touchControls?.setVisible(isRacing && this.touchEnabled);
+    this.touchControls?.updateAudioState(this.audio.isMuted(), this.audio.isBgmEnabled());
+    this.menu.updateTouchButton(this.touchEnabled);
   }
 
   private createSession(trackId: TrackId, isAttract: boolean): ActiveRaceSession {
@@ -376,6 +511,7 @@ export class Game {
 
     this.raceSession = this.createSession(trackId, false);
     this.screen = 'racing';
+    this.syncLayoutState();
     this.renderUi();
   }
 
@@ -398,6 +534,7 @@ export class Game {
     }
 
     this.screen = screen;
+    this.syncLayoutState();
     this.renderUi();
   }
 
@@ -406,6 +543,7 @@ export class Game {
     this.clearInput();
     this.screen = 'paused';
     this.audio.updateEngine(0, 0, 1, false, false, false, 0);
+    this.syncLayoutState();
     this.renderUi();
   }
 
@@ -414,17 +552,29 @@ export class Game {
     this.clearInput();
     this.screen = 'racing';
     this.lastFrameTime = performance.now();
+    this.syncLayoutState();
     this.renderUi();
   }
 
   private toggleMute(): void {
     this.audio.setMuted(!this.audio.isMuted());
     this.menu.updateAudioButtons(this.audio.isMuted(), this.audio.isBgmEnabled());
+    this.touchControls?.updateAudioState(this.audio.isMuted(), this.audio.isBgmEnabled());
   }
 
   private toggleBgm(): void {
     this.audio.setBgmEnabled(!this.audio.isBgmEnabled());
     this.menu.updateAudioButtons(this.audio.isMuted(), this.audio.isBgmEnabled());
+    this.touchControls?.updateAudioState(this.audio.isMuted(), this.audio.isBgmEnabled());
+  }
+
+  private toggleTouchControls(): void {
+    this.touchEnabled = !this.touchEnabled;
+    if (!this.touchEnabled) {
+      this.touchInput = createEmptyInput();
+      this.touchControls?.resetInput();
+    }
+    this.syncLayoutState();
   }
 
   private buyBike(bikeId: string): void {
@@ -525,17 +675,40 @@ export class Game {
   private renderUi(): void {
     this.menu.renderScreen(this.screen, this.progress, this.selectedTrack, this.lastResult);
     this.menu.updateAudioButtons(this.audio.isMuted(), this.audio.isBgmEnabled());
+    this.menu.updateTouchButton(this.touchEnabled);
   }
 
   private clearInput(): void {
-    this.input.up = false;
-    this.input.down = false;
-    this.input.left = false;
-    this.input.right = false;
-    this.input.attackLeft = false;
-    this.input.attackRight = false;
-    this.input.kick = false;
-    this.input.nitro = false;
+    this.keyInput.up = false;
+    this.keyInput.down = false;
+    this.keyInput.left = false;
+    this.keyInput.right = false;
+    this.keyInput.attackLeft = false;
+    this.keyInput.attackRight = false;
+    this.keyInput.kick = false;
+    this.keyInput.nitro = false;
+
+    this.touchInput = createEmptyInput();
+    this.touchControls?.resetInput();
+  }
+
+  private computeEffectiveInput(): InputState {
+    const activeTouch = this.touchEnabled ? this.touchInput : null;
+    const autoGas =
+      this.touchEnabled && this.touchControls ? this.touchControls.isAutoGas() : false;
+
+    const brake = this.keyInput.down || Boolean(activeTouch?.down);
+    const gas = brake ? false : this.keyInput.up || Boolean(activeTouch?.up) || autoGas;
+
+    this.effectiveInput.up = gas;
+    this.effectiveInput.down = brake;
+    this.effectiveInput.left = this.keyInput.left || Boolean(activeTouch?.left);
+    this.effectiveInput.right = this.keyInput.right || Boolean(activeTouch?.right);
+    this.effectiveInput.attackLeft = this.keyInput.attackLeft || Boolean(activeTouch?.attackLeft);
+    this.effectiveInput.attackRight = this.keyInput.attackRight || Boolean(activeTouch?.attackRight);
+    this.effectiveInput.kick = this.keyInput.kick || Boolean(activeTouch?.kick);
+    this.effectiveInput.nitro = this.keyInput.nitro || Boolean(activeTouch?.nitro);
+    return this.effectiveInput;
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -584,36 +757,36 @@ export class Game {
     switch (code) {
       case 'ArrowUp':
       case 'KeyW':
-        this.input.up = pressed;
+        this.keyInput.up = pressed;
         break;
       case 'ArrowDown':
       case 'KeyS':
-        this.input.down = pressed;
+        this.keyInput.down = pressed;
         break;
       case 'ArrowLeft':
       case 'KeyA':
-        this.input.left = pressed;
+        this.keyInput.left = pressed;
         break;
       case 'ArrowRight':
       case 'KeyD':
-        this.input.right = pressed;
+        this.keyInput.right = pressed;
         break;
       case 'KeyJ':
       case 'KeyZ':
-        this.input.attackLeft = pressed;
+        this.keyInput.attackLeft = pressed;
         break;
       case 'KeyK':
       case 'KeyX':
-        this.input.attackRight = pressed;
+        this.keyInput.attackRight = pressed;
         break;
       case 'KeyL':
       case 'KeyC':
-        this.input.kick = pressed;
+        this.keyInput.kick = pressed;
         break;
       case 'Space':
       case 'ShiftLeft':
       case 'ShiftRight':
-        this.input.nitro = pressed;
+        this.keyInput.nitro = pressed;
         break;
       default:
         break;
@@ -687,12 +860,16 @@ export class Game {
       const ev = state.soundQueue.shift();
       if (ev) {
         this.audio.playEvent(ev);
+        if (ev.type === 'crash' || ev.type === 'ko' || ev.type === 'busted') {
+          this.vibrate(50);
+        }
       }
     }
   }
 
   private updateRacing(session: ActiveRaceSession, dt: number): void {
     const { road, particles, player: playerObj, rivals, police, traffic, state } = session;
+    const input = this.computeEffectiveInput();
 
     // 50ms Hit-Stop freeze-frame on heavy melee impacts (still drain SFX & render micro-shake)
     if (state.hitStopTimer > 0) {
@@ -700,6 +877,8 @@ export class Game {
       this.drainSoundQueue(state);
       return;
     }
+
+    const prevHitStop = state.hitStopTimer;
 
     // Sub-step physics & combat at <= 1/120s for identical feel on 60Hz/120Hz/144Hz displays
     const subSteps = Math.max(1, Math.ceil(dt / MAX_SUBSTEP));
@@ -725,7 +904,7 @@ export class Game {
         state.raceTime += stepDt;
       }
 
-      playerObj.update(state, road, particles, this.input, stepDt);
+      playerObj.update(state, road, particles, input, stepDt);
 
       for (let i = 0; i < rivals.length; i++) {
         rivals[i].update(state, road, traffic, particles, stepDt);
@@ -737,6 +916,10 @@ export class Game {
       particles.update(state, stepDt);
     }
 
+    if (prevHitStop <= 0 && state.hitStopTimer > 0) {
+      this.vibrate(20);
+    }
+
     this.drainSoundQueue(state);
 
     // Continuous motorcycle engine, tire screech, and siren synthesis
@@ -744,9 +927,7 @@ export class Game {
     const speedRatio = Math.min(1.3, player.speed / Math.max(1, player.maxSpeed));
     const isCrashing = player.state === 'crashing' || player.state === 'running-to-bike';
     const steeringIntensity =
-      (this.input.left || this.input.right) && speedRatio > 0.35
-        ? Math.min(1, Math.abs(player.lean))
-        : 0;
+      (input.left || input.right) && speedRatio > 0.35 ? Math.min(1, Math.abs(player.lean)) : 0;
 
     this.audio.updateEngine(
       speedRatio,
@@ -775,6 +956,7 @@ export class Game {
           state.bannerColor = '#ff3556';
           state.bannerTimer = 1.65;
           this.audio.playEvent({ type: 'busted', intensity: 1 });
+          this.vibrate(50);
         }
       } else if (isWrecked) {
         player.speed = 0;
@@ -783,6 +965,7 @@ export class Game {
           state.bannerColor = '#ff4d2e';
           state.bannerTimer = 1.65;
           this.audio.playEvent({ type: 'crash', intensity: 1 });
+          this.vibrate(50);
         }
       } else {
         player.finished = true;
@@ -879,6 +1062,7 @@ export class Game {
     this.attractSession = this.createSession(this.selectedTrack, true);
 
     this.screen = 'results';
+    this.syncLayoutState();
     this.renderUi();
   }
 }
